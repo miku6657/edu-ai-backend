@@ -29,14 +29,22 @@ public class StudentExerciseRecommendationService {
     private final JdbcTemplate jdbc;
     private final CoursePermissionService permissions;
 
+    private final AiExerciseRecommendationClient aiClient;
+
+    // 最终最多推荐8份练习。
     private static final int MAX_RECOMMENDATIONS = 8;
+
+    // 规则算法初筛后，最多提交20份候选给AI。
+    private static final int MAX_AI_CANDIDATES = 20;
 
     public StudentExerciseRecommendationService(
             JdbcTemplate jdbc,
-            CoursePermissionService permissions) {
+            CoursePermissionService permissions,
+            AiExerciseRecommendationClient aiClient) {
 
         this.jdbc = jdbc;
         this.permissions = permissions;
+        this.aiClient = aiClient;
     }
 
     /**
@@ -66,10 +74,17 @@ public class StudentExerciseRecommendationService {
                 loadKnowledgePointStates(studentId, courseId);
 
         if (pointStates.isEmpty()) {
+
             return new StudentExerciseRecommendationVO(
+
                     recommendationBatchId,
+
+                    "NONE",
+
                     0,
+
                     0,
+
                     List.of()
             );
         }
@@ -157,13 +172,14 @@ public class StudentExerciseRecommendationService {
                         )
         );
 
-        // 5. 生成推荐结果
-        List<Recommendation> recommendations =
+        // 5. 生成AI候选练习列表。
+        List<Recommendation> aiCandidates =
                 ranked.stream()
-                        .limit(MAX_RECOMMENDATIONS)
+                        .limit(MAX_AI_CANDIDATES)
                         .map(this::toRecommendation)
                         .toList();
 
+        // 统计学生需要巩固的知识点数量。
         int weakCount = (int) pointStates.stream()
                 .filter(point ->
                         !point.hasPracticeRecord()
@@ -171,17 +187,87 @@ public class StudentExerciseRecommendationService {
                 )
                 .count();
 
-        // F7-05：记录本次推荐曝光。
+        // 没有符合条件的练习时，不调用AI。
+        if (aiCandidates.isEmpty()) {
+
+            return new StudentExerciseRecommendationVO(
+
+                    recommendationBatchId,
+
+                    "NONE",
+
+                    weakCount,
+
+                    0,
+
+                    List.of()
+            );
+        }
+
+        // 规则推荐作为AI异常时的兜底结果。
+        List<Recommendation> recommendations =
+                aiCandidates.stream()
+                        .limit(MAX_RECOMMENDATIONS)
+                        .toList();
+
+        String recommendationSource = "RULE_FALLBACK";
+
+        // 6. 调用AI进行智能练习选择和排序。
+        try {
+
+            List<Recommendation> aiRecommendations =
+                    aiClient.recommend(
+                            studentId,
+                            aiCandidates,
+                            MAX_RECOMMENDATIONS
+                    );
+
+            if (aiRecommendations != null
+                    && !aiRecommendations.isEmpty()) {
+
+                recommendations = aiRecommendations;
+
+                recommendationSource = "AI";
+
+                log.info(
+                        "AI练习推荐成功，studentId={}, "
+                                + "candidateCount={}, recommendationCount={}",
+                        studentId,
+                        aiCandidates.size(),
+                        recommendations.size()
+                );
+            }
+
+        } catch (RuntimeException e) {
+
+            // AI异常时保留原来的规则推荐。
+            // 不输出模型密钥、请求体等敏感信息。
+            log.warn(
+                    "AI练习推荐失败，使用规则推荐兜底，"
+                            + "studentId={}, errorType={}",
+                    studentId,
+                    e.getClass().getSimpleName()
+            );
+        }
+
+        // 7. 记录最终实际返回的推荐曝光。
         recordRecommendationExposure(
                 studentId,
                 recommendationBatchId,
                 recommendations
         );
 
+        // 8. 返回最终推荐结果。
         return new StudentExerciseRecommendationVO(
+
                 recommendationBatchId,
+
+                recommendationSource,
+
                 weakCount,
+
                 recommendations.size(),
+
                 recommendations
         );
     }

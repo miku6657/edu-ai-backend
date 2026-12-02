@@ -6,6 +6,8 @@ public record StudentExerciseRecommendationVO(
 
         String recommendationBatchId,
 
+        String recommendationSource,
+
         Integer weakKnowledgePointCount,
 
         Integer recommendedExerciseCount,

@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 from .chat_service import create_chat_client
 from .config import AI_INTERNAL_KEY, PDF_STORAGE_DIR
 from .document_summary_service import generate_document_summary
+from .exercise_recommendation_service import recommend_exercises
 from .embedding_migration import migrate_course
 from .embedding_service import create_embedding_client, embed_texts
 from .pdf_merger import merge_pdf_files
@@ -160,6 +161,98 @@ class DocumentSummaryRequest(BaseModel):
     )
 
 
+class ExerciseRecommendationKnowledgePoint(BaseModel):
+
+    knowledgePointId: str
+
+    title: str = Field(
+        min_length=1,
+        max_length=500,
+    )
+
+    masteryRate: int | None = Field(
+        default=None,
+        ge=0,
+        le=100,
+    )
+
+    masteryStatus: str
+
+    targetDifficulty: int = Field(
+        ge=1,
+        le=3,
+    )
+
+
+class ExerciseRecommendationCandidate(BaseModel):
+
+    exerciseId: str
+
+    courseId: str
+
+    courseName: str = Field(
+        max_length=200,
+    )
+
+    title: str = Field(
+        min_length=1,
+        max_length=500,
+    )
+
+    difficulty: int = Field(
+        ge=1,
+        le=3,
+    )
+
+    estimatedMinutes: int = Field(
+        ge=0,
+    )
+
+    questionCount: int = Field(
+        ge=0,
+    )
+
+    relevanceScore: int
+
+    matchedKnowledgePoints: list[
+        ExerciseRecommendationKnowledgePoint
+    ] = Field(
+        min_length=1,
+        max_length=10,
+    )
+
+
+class ExerciseRecommendationRequest(BaseModel):
+
+    model: str = Field(
+        min_length=1,
+        max_length=100,
+    )
+
+    api_key: str = Field(
+        default="",
+        max_length=1000,
+    )
+
+    base_url: str = Field(
+        min_length=1,
+        max_length=500,
+    )
+
+    max_recommendations: int = Field(
+        default=8,
+        ge=1,
+        le=8,
+    )
+
+    candidates: list[
+        ExerciseRecommendationCandidate
+    ] = Field(
+        min_length=1,
+        max_length=20,
+    )
+
+
 class MergePdfRequest(BaseModel):
     storage_names: list[str] = Field(
         min_length=2,
@@ -277,6 +370,51 @@ def internal_generate_document_summary(
         raise HTTPException(
             status_code=502,
             detail="AI摘要生成失败，请检查模型配置或稍后重试",
+        )
+
+
+@app.post(
+    "/internal/exercises/recommend",
+    dependencies=[Depends(require_internal)],
+)
+def internal_recommend_exercises(
+    request: ExerciseRecommendationRequest,
+):
+    try:
+        result = recommend_exercises(
+            candidates=[
+                candidate.model_dump()
+                for candidate in request.candidates
+            ],
+            model=request.model,
+            api_key=request.api_key,
+            base_url=request.base_url,
+            max_recommendations=request.max_recommendations,
+        )
+        logger.info(
+            "AI练习推荐完成，候选数量=%s，推荐数量=%s",
+            len(request.candidates),
+            len(result["recommendations"]),
+        )
+        return result
+    except ValueError as exc:
+        logger.warning(
+            "AI练习推荐结果校验失败，error_type=%s",
+            type(exc).__name__,
+        )
+        raise HTTPException(
+            status_code=400,
+            detail=str(exc),
+        )
+    except Exception as exc:
+        logger.error(
+            "AI练习推荐失败，model=%s，error_type=%s",
+            request.model,
+            type(exc).__name__,
+        )
+        raise HTTPException(
+            status_code=502,
+            detail="AI练习推荐失败，请检查模型配置或稍后重试",
         )
 
 
