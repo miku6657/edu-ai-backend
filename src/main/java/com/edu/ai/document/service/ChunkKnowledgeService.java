@@ -225,26 +225,23 @@ public class ChunkKnowledgeService {
             );
         }
 
-        if ("APPROVED".equals(reviewStatus)) {
+        // 尚未发布的草稿或已驳回版本允许编辑。
+        boolean editableDraft =
+                "PENDING".equals(versionStatus)
+                && (
+                        "DRAFT".equals(reviewStatus)
+                        || "REJECTED".equals(reviewStatus)
+                );
+
+        // 已正式发布的当前版本也允许继续完善知识点关联。
+        boolean editablePublished =
+                "CURRENT".equals(versionStatus)
+                && "APPROVED".equals(reviewStatus);
+
+        if (!editableDraft && !editablePublished) {
 
             throw conflict(
-                    "当前资料已经正式发布，"
-                    + "请通过新版本进行修改"
-            );
-        }
-
-        if (!"PENDING".equals(versionStatus)) {
-
-            throw conflict(
-                    "当前文档版本不允许修改知识点关联"
-            );
-        }
-
-        if (!"DRAFT".equals(reviewStatus)
-                && !"REJECTED".equals(reviewStatus)) {
-
-            throw conflict(
-                    "当前审核状态不允许修改知识点关联"
+                    "当前文档状态不允许修改知识点关联"
             );
         }
     }

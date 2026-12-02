@@ -339,12 +339,21 @@ export function isDocumentPublished(
 export function isDocumentKnowledgeEditable(
   document: KnowledgeDoc | null | undefined,
 ): boolean {
-  return (
-    document?.status === 'READY'
-    && document.versionStatus === 'PENDING'
+
+  if (!document || document.status !== 'READY') {
+    return false
+  }
+
+  const editableDraft =
+    document.versionStatus === 'PENDING'
     && (
       document.reviewStatus === 'DRAFT'
       || document.reviewStatus === 'REJECTED'
     )
-  )
+
+  const editablePublished =
+    document.versionStatus === 'CURRENT'
+    && document.reviewStatus === 'APPROVED'
+
+  return editableDraft || editablePublished
 }

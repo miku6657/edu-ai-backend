@@ -251,40 +251,6 @@ public class DocumentReviewService {
     }
 
     /**
-     * 校验知识点关联是否完整。
-     */
-    private ChunkKnowledgeProgressVO
-            requireKnowledgeCompleted(
-
-            Long courseId,
-
-            Long documentId,
-
-            Long userId) {
-
-        ChunkKnowledgeProgressVO progress =
-                knowledgeService.getProgress(
-
-                        courseId,
-
-                        documentId,
-
-                        userId
-                );
-
-        if (!progress.completed()) {
-
-            throw new BusinessException(
-                    409,
-                    "知识切片关联尚未全部完成，"
-                    + "请先处理未完成的切片及待确认关联"
-            );
-        }
-
-        return progress;
-    }
-
-    /**
      * 校验并整理审核意见。
      */
     private String normalizeComment(
@@ -481,12 +447,6 @@ public class DocumentReviewService {
             );
         }
 
-        requireKnowledgeCompleted(
-                courseId,
-                documentId,
-                userId
-        );
-
         // F2-05：质量抽检必须处理完成。
         qualityService.requirePublishable(
                 courseId,
@@ -582,8 +542,7 @@ public class DocumentReviewService {
 
         String action = decision == null
                 ? ""
-                : decision.trim()
-                          .toUpperCase(Locale.ROOT);
+                : decision.trim().toUpperCase(Locale.ROOT);
 
         if (!"APPROVE".equals(action)
                 && !"REJECT".equals(action)) {
@@ -602,24 +561,25 @@ public class DocumentReviewService {
 
         CourseDocument document =
                 lockDocument(
-
                         courseId,
-
                         documentId,
-
                         userId
                 );
 
-        if (!PENDING.equals(
-                document.getReviewStatus())) {
-
-            throw new BusinessException(
-                    409,
-                    "当前文档不处于待审核状态"
-            );
-        }
+        String reviewStatus = document.getReviewStatus();
 
         if ("APPROVE".equals(action)) {
+
+            // 允许草稿、待审核、已驳回资料直接审核通过。
+            if (!DRAFT.equals(reviewStatus)
+                    && !PENDING.equals(reviewStatus)
+                    && !REJECTED.equals(reviewStatus)) {
+
+                throw new BusinessException(
+                        409,
+                        "当前审核状态不允许发布资料"
+                );
+            }
 
             approve(
                     document,
@@ -628,6 +588,15 @@ public class DocumentReviewService {
             );
 
         } else {
+
+            // 驳回操作仍然只允许针对待审核资料。
+            if (!PENDING.equals(reviewStatus)) {
+
+                throw new BusinessException(
+                        409,
+                        "仅待审核资料允许执行驳回操作"
+                );
+            }
 
             reject(
                     document,
@@ -644,46 +613,34 @@ public class DocumentReviewService {
     }
 
     /**
-     * 审核通过并激活版本。
+     * 审核通过并直接发布资料。
+     *
+     * 知识点关联不再作为强制发布条件。
      */
     private void approve(
-
             CourseDocument document,
-
             Long userId,
-
             String comment) {
 
-        Long courseId =
-                document.getCourseId();
+        Long courseId = document.getCourseId();
 
-        Long documentId =
-                document.getId();
+        Long documentId = document.getId();
 
-        // 审核时再次验证，不能只依赖提交审核时的结果。
-        requireKnowledgeCompleted(
+        String previousStatus = document.getReviewStatus();
 
-                courseId,
-
-                documentId,
-
-                userId
-        );
-
-        // 发布前再次检查质量问题。
+        // 保留资料质量检查。
         qualityService.requirePublishable(
-
                 courseId,
-
                 documentId
         );
 
+        // 保留Embedding迁移检查。
         requireNoActiveMigration(courseId);
 
+        // 保留版本安全检查。
         requireNoNewerVersion(document);
 
-        // 判断本次发布是否替换已有生效版本。
-        // 首次发布V1不触发课程版本变化提醒。
+        // 判断是否替换已有生效版本。
         Long previousCurrentCount = jdbc.queryForObject(
                 """
                 SELECT COUNT(*)
@@ -719,26 +676,41 @@ public class DocumentReviewService {
                 documentId
         );
 
-        // 当前审核版本正式生效。
+        // 当前版本直接审核通过并正式生效。
         int updated = jdbc.update(
                 """
                 UPDATE course_document
                 SET review_status = 'APPROVED',
                     version_status = 'CURRENT',
+
+                    review_submitter_id = CASE
+                        WHEN review_submitter_id IS NULL
+                        THEN ?
+                        ELSE review_submitter_id
+                    END,
+
+                    review_submit_time = COALESCE(
+                        review_submit_time,
+                        NOW()
+                    ),
+
                     reviewer_id = ?,
                     review_time = NOW(),
                     review_comment = ?,
                     update_time = NOW()
+
                 WHERE id = ?
                   AND course_id = ?
                   AND status = 'READY'
                   AND version_status = 'PENDING'
-                  AND review_status = 'PENDING'
+                  AND review_status = ?
                 """,
+                userId,
                 userId,
                 comment,
                 documentId,
-                courseId
+                courseId,
+                previousStatus
         );
 
         if (updated != 1) {
@@ -749,23 +721,18 @@ public class DocumentReviewService {
             );
         }
 
+        // 保存真实的审核状态变化。
         saveRecord(
-
                 courseId,
-
                 documentId,
-
                 userId,
-
                 "APPROVE",
-
-                PENDING,
-
+                previousStatus,
                 APPROVED,
-
                 comment
         );
 
+        // 保存统一内容运营日志。
         operationLogService.write(
                 courseId,
                 documentId,
@@ -778,13 +745,14 @@ public class DocumentReviewService {
                         : "首次发布课程资料",
                 "审核通过并发布资料《"
                         + document.getOriginalName()
-                        + "》，版本V" + document.getVersionNo(),
-                "审核状态=PENDING，版本状态=PENDING",
+                        + "》，版本V"
+                        + document.getVersionNo(),
+                "审核状态=" + previousStatus
+                        + "，版本状态=PENDING",
                 "审核状态=APPROVED，版本状态=CURRENT"
         );
 
-        // F7-04：已有资源的新版本正式发布后，
-        // 提醒同课程其他资料的更新责任人。
+        // 已有资源更新版本后，通知其他资料责任人。
         if (replacingExistingVersion) {
 
             versionChangeNotifications
@@ -1024,6 +992,7 @@ public class DocumentReviewService {
         boolean qualityReady =
                 qualityBlockReason == null;
 
+        // 草稿和已驳回资料仍然可以走原来的提交审核流程。
         boolean canSubmit =
                 ready
                 && pendingVersion
@@ -1031,23 +1000,24 @@ public class DocumentReviewService {
                         DRAFT.equals(reviewStatus)
                         || REJECTED.equals(reviewStatus)
                 )
-                && progress != null
-                && progress.completed()
                 && qualityReady;
 
+        // 待审核资料可以执行驳回操作。
         boolean canReview =
                 ready
                 && pendingVersion
                 && PENDING.equals(reviewStatus);
 
-        /**
-         * 可以驳回不代表可以发布。
-         * 质量检查不通过时仍允许审核人员驳回。
-         */
+        // 不再要求知识点关联全部完成。
+        // 草稿、待审核、已驳回资料均可直接审核通过。
         boolean canApprove =
-                canReview
-                && progress != null
-                && progress.completed()
+                ready
+                && pendingVersion
+                && (
+                        DRAFT.equals(reviewStatus)
+                        || PENDING.equals(reviewStatus)
+                        || REJECTED.equals(reviewStatus)
+                )
                 && qualityReady;
 
         boolean canWithdraw =
