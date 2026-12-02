@@ -48,6 +48,7 @@ public class AiDocumentSummaryClient {
         this.internalKey = internalKey;
 
         this.httpClient = HttpClient.newBuilder()
+                .version(HttpClient.Version.HTTP_1_1)
                 .connectTimeout(Duration.ofSeconds(10))
                 .build();
     }
@@ -100,11 +101,12 @@ public class AiDocumentSummaryClient {
 
             HttpRequest request =
                     HttpRequest.newBuilder()
+                            .version(HttpClient.Version.HTTP_1_1)
                             .uri(URI.create(
                                     serviceUrl
                                             + "/internal/documents/summary/generate"
                             ))
-                            .timeout(Duration.ofMinutes(3))
+                            .timeout(Duration.ofMinutes(15))
                             .header(
                                     "Content-Type",
                                     "application/json"
